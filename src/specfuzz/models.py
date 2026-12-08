@@ -112,3 +112,13 @@ class CaseResult(BaseModel):
         default_factory=list,
         description="List of checker violation descriptions when passed is False",
     )
+    ttft_ms: float | None = Field(
+        default=None,
+        ge=0.0,
+        description="Time To First Token in ms for SSE streaming endpoints",
+    )
+    stream_chunks: int | None = Field(
+        default=None,
+        ge=0,
+        description="Number of received SSE data chunks for streaming endpoints",
+    )

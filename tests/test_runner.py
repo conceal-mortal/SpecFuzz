@@ -155,7 +155,7 @@ async def test_stage2_milestone_catches_zero_division_and_schema_violation(
     buf = io.StringIO()
     print_results_summary(results, console=Console(file=buf, width=120))
     rendered = buf.getvalue()
-    assert "SpecFuzz Stage 2 Run Complete" in rendered
+    assert "SpecFuzz Run Complete" in rendered
     assert "/api/trips/plan" in rendered
     assert "/api/attractions/" in rendered
 

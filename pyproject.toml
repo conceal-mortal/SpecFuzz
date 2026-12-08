@@ -33,10 +33,14 @@ dev = [
     "ruff>=0.7.0",
 ]
 
-# CLI entry point (specfuzz.cli:app) will be registered in Stage 4.
+[project.scripts]
+specfuzz = "specfuzz.cli:app"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+specfuzz = ["exporters/templates/*.j2"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

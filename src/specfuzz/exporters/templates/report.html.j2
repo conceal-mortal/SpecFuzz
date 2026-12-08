@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SpecFuzz Fuzzing Report</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --border: #334155;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --pass: #22c55e;
+      --fail: #ef4444;
+      --accent: #38bdf8;
+      --warn: #f59e0b;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; padding: 24px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg); color: var(--text); line-height: 1.5;
+    }
+    .container { max-width: 1280px; margin: 0 auto; }
+    header {
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline;
+      border-bottom: 1px solid var(--border); padding-bottom: 16px; margin-bottom: 24px;
+    }
+    h1 { margin: 0; font-size: 1.6rem; color: var(--accent); }
+    .meta { color: var(--muted); font-size: 0.9rem; }
+    .cards {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 16px; margin-bottom: 20px;
+    }
+    .card {
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: 10px; padding: 16px;
+    }
+    .card .label { color: var(--muted); font-size: 0.85rem; }
+    .card .value { font-size: 1.8rem; font-weight: 700; margin-top: 4px; }
+    .pass-text { color: var(--pass); }
+    .fail-text { color: var(--fail); }
+    .breakdown { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 20px; }
+    .pill {
+      padding: 4px 10px; border-radius: 999px; font-size: 0.82rem; font-weight: 600;
+      background: #1e293b; border: 1px solid var(--border);
+    }
+    .pill.danger { border-color: var(--fail); color: #fca5a5; }
+    .controls { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 16px; }
+    button {
+      background: var(--card); color: var(--text); border: 1px solid var(--border);
+      padding: 6px 14px; border-radius: 6px; cursor: pointer; font-size: 0.88rem;
+    }
+    button.active, button:hover { border-color: var(--accent); color: var(--accent); }
+    input[type="search"] {
+      flex: 1; min-width: 220px; background: var(--card); color: var(--text);
+      border: 1px solid var(--border); border-radius: 6px; padding: 6px 12px;
+    }
+    table {
+      width: 100%; border-collapse: collapse; background: var(--card);
+      border-radius: 10px; overflow: hidden; font-size: 0.88rem;
+    }
+    th, td {
+      padding: 10px 12px; border-bottom: 1px solid var(--border);
+      text-align: left; vertical-align: top;
+    }
+    th { background: #0b1220; color: var(--muted); font-weight: 600; }
+    .badge {
+      display: inline-block; padding: 2px 8px; border-radius: 4px;
+      font-size: 0.78rem; font-weight: 700;
+    }
+    .badge.pass { background: rgba(34, 197, 94, 0.16); color: var(--pass); }
+    .badge.fail { background: rgba(239, 68, 68, 0.18); color: #fca5a5; }
+    .badge.cat { background: rgba(56, 189, 248, 0.15); color: var(--accent); }
+    ul.violations { margin: 0; padding-left: 18px; color: #fca5a5; }
+    details summary { cursor: pointer; color: var(--accent); }
+    pre {
+      background: #0b1220; padding: 10px; border-radius: 6px;
+      overflow-x: auto; max-height: 220px; white-space: pre-wrap; word-break: break-all;
+      font-size: 0.8rem; color: #cbd5e1;
+    }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div>
+        <h1>SpecFuzz Contract &amp; Semantic Fuzzing Report</h1>
+        <div class="meta">Target: <code>{{ base_url }}</code></div>
+      </div>
+      <div class="meta">Generated: {{ generated_at }}</div>
+    </header>
+
+    <section class="cards">
+      <div class="card">
+        <div class="label">Total Cases</div>
+        <div class="value">{{ stats.total }}</div>
+      </div>
+      <div class="card">
+        <div class="label">Passed</div>
+        <div class="value pass-text">{{ stats.passed }}</div>
+      </div>
+      <div class="card">
+        <div class="label">Failed</div>
+        <div class="value fail-text">{{ stats.failed }}</div>
+      </div>
+      <div class="card">
+        <div class="label">Pass Rate</div>
+        <div class="value">{{ stats.pass_rate }}%</div>
+      </div>
+    </section>
+
+    {% if violation_counts %}
+    <section class="breakdown">
+      {% for tag, count in violation_counts.items() %}
+      <span class="pill danger">{{ tag }}: {{ count }}</span>
+      {% endfor %}
+    </section>
+    {% endif %}
+
+    <section class="controls">
+      <button class="active" data-filter="all">All ({{ stats.total }})</button>
+      <button data-filter="failed">Failed Only ({{ stats.failed }})</button>
+      <button data-filter="passed">Passed Only ({{ stats.passed }})</button>
+      <input id="searchBox" type="search" placeholder="Filter by path, intent, mutator, or violation..." />
+    </section>
+
+    <table>
+      <thead>
+        <tr>
+          <th>Status</th>
+          <th>Endpoint</th>
+          <th>Mutator / Category</th>
+          <th>Intent</th>
+          <th>HTTP / Timing</th>
+          <th>Violations &amp; Details</th>
+        </tr>
+      </thead>
+      <tbody id="caseRows">
+        {% for row in rows %}
+        <tr data-status="{{ 'passed' if row.passed else 'failed' }}">
+          <td>
+            <span class="badge {{ 'pass' if row.passed else 'fail' }}">
+              {{ 'PASS' if row.passed else 'FAIL' }}
+            </span>
+          </td>
+          <td><code>{{ row.method }} {{ row.path }}</code></td>
+          <td>
+            <div>{{ row.mutator_name }}</div>
+            <span class="badge cat">{{ row.category }}</span>
+          </td>
+          <td>{{ row.description }}</td>
+          <td>
+            <div><strong>{{ row.status_code if row.status_code is not none else 'ERR' }}</strong></div>
+            <div class="meta">{{ row.elapsed_ms }} ms</div>
+            {% if row.ttft_ms is not none %}
+            <div class="meta">TTFT {{ row.ttft_ms }} ms / {{ row.stream_chunks }} chunks</div>
+            {% endif %}
+          </td>
+          <td>
+            {% if row.violations %}
+            <ul class="violations">
+              {% for v in row.violations %}
+              <li>{{ v }}</li>
+              {% endfor %}
+            </ul>
+            {% else %}
+            <span class="meta">No violations</span>
+            {% endif %}
+            <details>
+              <summary>Request / Response</summary>
+              <div class="meta">Request kwargs:</div>
+              <pre>{{ row.request_json }}</pre>
+              <div class="meta">Response excerpt:</div>
+              <pre>{{ row.response_excerpt or '(empty)' }}</pre>
+            </details>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  <script>
+    const buttons = document.querySelectorAll('.controls button');
+    const searchBox = document.getElementById('searchBox');
+    const rows = Array.from(document.querySelectorAll('#caseRows tr'));
+    let activeFilter = 'all';
+
+    function applyFilters() {
+      const q = searchBox.value.trim().toLowerCase();
+      rows.forEach((tr) => {
+        const statusOk = activeFilter === 'all' || tr.dataset.status === activeFilter;
+        const textOk = !q || tr.textContent.toLowerCase().includes(q);
+        tr.classList.toggle('hidden', !(statusOk && textOk));
+      });
+    }
+
+    buttons.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        buttons.forEach((b) => b.classList.remove('active'));
+        btn.classList.add('active');
+        activeFilter = btn.dataset.filter;
+        applyFilters();
+      });
+    });
+    searchBox.addEventListener('input', applyFilters);
+  </script>
+</body>
+</html>

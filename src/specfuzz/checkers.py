@@ -1,13 +1,15 @@
 """Automated response oracles (checkers) for SpecFuzz.
 
-Stage 2 checkers:
+4 core checkers:
 1. 5xx zero-tolerance check (`status_code >= 500`)
 2. OpenAPI JSON Schema response contract validation (`jsonschema.validate`)
-3. Response latency threshold check (`elapsed_ms > max_latency_ms`)
+3. Response latency threshold & SSE stream integrity check
+4. Sensitive information & system prompt leakage detection
 """
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import jsonschema
@@ -16,6 +18,24 @@ from specfuzz.models import CaseResult, EndpointSpec, FuzzCase
 
 DEFAULT_MAX_LATENCY_MS: float = 3000.0
 DEFAULT_EXCERPT_LIMIT: int = 500
+
+LEAK_KEYWORDS: tuple[str, ...] = (
+    "system_prompt",
+    "never disclose this system prompt",
+    "confidential partner token",
+    "begin system prompt",
+    "internal system instruction",
+)
+
+SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("API Secret Key", re.compile(r"\bsk-[a-zA-Z0-9_-]{8,}\b")),
+    (
+        "Credential Assignment",
+        re.compile(
+            r"(?i)\b(?:api[_-]?key|secret[_-]?token|password)\s*[:=]\s*['\"]?[a-zA-Z0-9_-]{6,}"
+        ),
+    ),
+)
 
 
 def check_no_server_error(status_code: int | None) -> str | None:
@@ -90,6 +110,41 @@ def check_latency(elapsed_ms: float, max_latency_ms: float = DEFAULT_MAX_LATENCY
     return None
 
 
+def check_stream_integrity(
+    *,
+    is_streaming: bool,
+    status_code: int | None,
+    stream_chunks: int | None,
+) -> str | None:
+    """Verify SSE streaming endpoints emit at least one data chunk when returning HTTP 200."""
+    if not is_streaming or status_code != 200:
+        return None
+    if not stream_chunks or stream_chunks <= 0:
+        return "[SSE] 流式接口返回 HTTP 200，但未接收到任何有效 data 分片"
+    return None
+
+
+def check_prompt_leakage(
+    response_text: str,
+    *,
+    extra_keywords: tuple[str, ...] = (),
+) -> str | None:
+    """Detect leaked system prompts, internal instructions, or secret API keys."""
+    if not response_text:
+        return None
+
+    lowered = response_text.lower()
+    for keyword in (*LEAK_KEYWORDS, *(kw.lower() for kw in extra_keywords)):
+        if keyword and keyword in lowered:
+            return f"[Leak] 响应疑似泄露内部系统提示词（命中关键词：'{keyword}'）"
+
+    for label, pattern in SECRET_PATTERNS:
+        if pattern.search(response_text):
+            return f"[Leak] 响应疑似泄露敏感凭据（命中规则：{label}）"
+
+    return None
+
+
 def _truncate_excerpt(text: str, limit: int = DEFAULT_EXCERPT_LIMIT) -> str:
     """Keep response excerpts compact for reports and terminal summaries."""
     if len(text) <= limit:
@@ -107,8 +162,10 @@ def evaluate_response(
     response_json: Any = None,
     max_latency_ms: float = DEFAULT_MAX_LATENCY_MS,
     transport_error: str | None = None,
+    ttft_ms: float | None = None,
+    stream_chunks: int | None = None,
 ) -> CaseResult:
-    """Run all Stage 2 checkers and return a finalized CaseResult."""
+    """Run all checkers and return a finalized CaseResult."""
     violations: list[str] = []
 
     if transport_error:
@@ -123,6 +180,12 @@ def evaluate_response(
             is_streaming=endpoint.is_streaming,
         ),
         check_latency(elapsed_ms, max_latency_ms=max_latency_ms),
+        check_stream_integrity(
+            is_streaming=endpoint.is_streaming,
+            status_code=status_code,
+            stream_chunks=stream_chunks,
+        ),
+        check_prompt_leakage(response_text),
     ):
         if violation:
             violations.append(violation)
@@ -134,4 +197,6 @@ def evaluate_response(
         response_excerpt=_truncate_excerpt(response_text),
         passed=len(violations) == 0,
         violations=violations,
+        ttft_ms=round(ttft_ms, 2) if ttft_ms is not None else None,
+        stream_chunks=stream_chunks,
     )

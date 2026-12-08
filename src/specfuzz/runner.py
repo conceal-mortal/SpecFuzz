@@ -53,6 +53,48 @@ class FuzzRunner:
             headers.update(case_headers)
         return headers
 
+    async def _execute_streaming(
+        self,
+        client: httpx.AsyncClient,
+        endpoint: EndpointSpec,
+        case: FuzzCase,
+        request_kwargs: dict[str, Any],
+    ) -> CaseResult:
+        """Execute an SSE streaming request, tracking TTFT, chunk count, and full text."""
+        start = time.perf_counter()
+        ttft_ms: float | None = None
+        chunks: list[str] = []
+        raw_fallback_lines: list[str] = []
+
+        async with client.stream(case.method, case.path, **request_kwargs) as response:
+            status_code = response.status_code
+            async for line in response.aiter_lines():
+                if not line:
+                    continue
+                if line.startswith("data:"):
+                    payload = line.removeprefix("data:").strip()
+                    if payload == "[DONE]":
+                        break
+                    if ttft_ms is None:
+                        ttft_ms = (time.perf_counter() - start) * 1000.0
+                    chunks.append(payload)
+                else:
+                    raw_fallback_lines.append(line)
+
+        elapsed_ms = (time.perf_counter() - start) * 1000.0
+        assembled_text = "".join(chunks) if chunks else "\n".join(raw_fallback_lines)
+        return evaluate_response(
+            case=case,
+            endpoint=endpoint,
+            status_code=status_code,
+            elapsed_ms=elapsed_ms,
+            response_text=assembled_text,
+            response_json=None,
+            max_latency_ms=self.max_latency_ms,
+            ttft_ms=ttft_ms,
+            stream_chunks=len(chunks),
+        )
+
     async def _execute_one(
         self,
         client: httpx.AsyncClient,
@@ -72,6 +114,8 @@ class FuzzRunner:
 
             start = time.perf_counter()
             try:
+                if endpoint.is_streaming:
+                    return await self._execute_streaming(client, endpoint, case, request_kwargs)
                 response = await client.request(case.method, case.path, **request_kwargs)
             except httpx.HTTPError as exc:
                 elapsed_ms = (time.perf_counter() - start) * 1000.0
@@ -88,11 +132,10 @@ class FuzzRunner:
             response_text = response.text
 
             response_json: Any = None
-            if not endpoint.is_streaming:
-                try:
-                    response_json = response.json()
-                except ValueError:
-                    response_json = None
+            try:
+                response_json = response.json()
+            except ValueError:
+                response_json = None
 
             return evaluate_response(
                 case=case,
@@ -156,7 +199,7 @@ def print_results_summary(
     passed_count = len(results) - len(failed)
 
     target_console.print(
-        f"\n[bold]SpecFuzz Stage 2 Run Complete[/bold]: "
+        f"\n[bold]SpecFuzz Run Complete[/bold]: "
         f"total={len(results)}, [green]passed={passed_count}[/green], "
         f"[red]failed={len(failed)}[/red]"
     )
@@ -173,11 +216,14 @@ def print_results_summary(
 
     for item in failed:
         status_str = str(item.status_code) if item.status_code is not None else "ERR"
+        timing = f"{item.elapsed_ms:.0f}ms"
+        if item.ttft_ms is not None and item.stream_chunks is not None:
+            timing += f"\n(TTFT {item.ttft_ms:.0f}ms / {item.stream_chunks} chunks)"
         table.add_row(
             f"{item.case.method} {item.case.path}",
             item.case.description,
             status_str,
-            f"{item.elapsed_ms:.0f}ms",
+            timing,
             "\n".join(item.violations),
         )
 

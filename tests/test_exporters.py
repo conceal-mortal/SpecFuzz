@@ -83,6 +83,15 @@ def _sample_results() -> list[CaseResult]:
 def test_generate_html_report_renders_stats_filters_and_escapes_html(tmp_path: Path) -> None:
     results = _sample_results()
     results[1].response_excerpt = "<script>alert('xss')</script>"
+    results.append(
+        CaseResult(
+            case=results[0].case,
+            status_code=429,
+            elapsed_ms=5.0,
+            response_excerpt='{"code":"rate_limited"}',
+            passed=True,
+        )
+    )
     report_path = generate_html_report(
         results,
         tmp_path / "report.html",
@@ -94,6 +103,7 @@ def test_generate_html_report_renders_stats_filters_and_escapes_html(tmp_path: P
     assert "POST /api/trips/plan" in html
     assert "[5xx]: 1" in html
     assert "[Schema]: 1" in html
+    assert "Rate Limited (HTTP 429): 1" in html
     assert "TTFT 12.5 ms / 3 chunks" in html
     # Jinja2 autoescape must neutralize raw script tags in target responses
     assert "<script>alert('xss')</script>" not in html

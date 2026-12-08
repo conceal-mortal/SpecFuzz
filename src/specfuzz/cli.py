@@ -59,6 +59,20 @@ def run(
     concurrency: Annotated[
         int, typer.Option("--concurrency", "-c", min=1, help="Max concurrent requests.")
     ] = 10,
+    delay: Annotated[
+        float,
+        typer.Option(
+            "--delay", "-d", min=0.0, help="Delay (seconds) between requests for RPM APIs."
+        ),
+    ] = 0.0,
+    include: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--include",
+            "-i",
+            help="Only fuzz endpoints whose path contains this substring (repeatable).",
+        ),
+    ] = None,
     timeout: Annotated[
         float, typer.Option("--timeout", help="Per-request HTTP timeout in seconds.")
     ] = 10.0,
@@ -112,6 +126,11 @@ def run(
     token = bearer_token or os.getenv("SPECFUZZ_BEARER_TOKEN")
 
     endpoints = parse_openapi(spec_source)
+    if include:
+        endpoints = [ep for ep in endpoints if any(pattern in ep.path for pattern in include)]
+        if not endpoints:
+            console.print(f"[red]No endpoints matched --include={include}[/red]")
+            raise typer.Exit(code=1)
     print_endpoints_summary(endpoints, console=console)
 
     mutators: list[BaseMutator] = [BoundaryMutator()]
@@ -125,6 +144,7 @@ def run(
         concurrency=concurrency,
         timeout=timeout,
         max_latency_ms=max_latency,
+        delay_seconds=delay,
         bearer_token=token,
     )
     results = asyncio.run(runner.run_endpoints(endpoints, mutators))

@@ -163,3 +163,37 @@ async def test_stage2_milestone_catches_zero_division_and_schema_violation(
 def test_runner_rejects_non_positive_concurrency() -> None:
     with pytest.raises(ValueError, match="concurrency"):
         FuzzRunner(base_url="http://test.local", concurrency=0)
+    with pytest.raises(ValueError, match="delay_seconds"):
+        FuzzRunner(base_url="http://test.local", delay_seconds=-0.1)
+
+
+@respx.mock
+async def test_runner_delay_and_rate_limit_429_warning() -> None:
+    respx.get("http://test.local/api/limited").mock(
+        return_value=httpx.Response(429, json={"message": "too many requests"})
+    )
+    ep = EndpointSpec(path="/api/limited", method="GET")
+    work = [
+        (
+            ep,
+            FuzzCase(
+                case_id=f"rl-{i}",
+                method="GET",
+                path="/api/limited",
+                mutator_name="BoundaryMutator",
+                category="baseline",
+                description="rate limit test",
+            ),
+        )
+        for i in range(2)
+    ]
+
+    runner = FuzzRunner(base_url="http://test.local", delay_seconds=0.01)
+    results = await runner.run(work)
+    assert all(r.status_code == 429 for r in results)
+
+    buf = io.StringIO()
+    print_results_summary(results, console=Console(file=buf, width=120))
+    rendered = buf.getvalue()
+    assert "HTTP 429" in rendered
+    assert "--delay" in rendered

@@ -123,6 +123,10 @@ def test_cli_run_strict_mode_exits_nonzero_on_failure(
             "http://testserver",
             "--no-llm",
             "--no-ai",
+            "--include",
+            "/api/attractions",
+            "--delay",
+            "0.0",
             "--report",
             str(tmp_path / "strict.html"),
             "--save-results",
@@ -131,3 +135,18 @@ def test_cli_run_strict_mode_exits_nonzero_on_failure(
         ],
     )
     assert result.exit_code == 1
+    assert "/api/attractions" in result.output
+
+    no_match = cli_runner.invoke(
+        cli_app,
+        [
+            "run",
+            str(spec_file),
+            "--base-url",
+            "http://testserver",
+            "--include",
+            "/does/not/exist",
+        ],
+    )
+    assert no_match.exit_code == 1
+    assert "No endpoints matched" in no_match.output

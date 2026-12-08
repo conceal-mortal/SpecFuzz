@@ -76,11 +76,14 @@ pytest test_specfuzz_regression.py
 ### 3. 常用 CLI 参数
 
 ```bash
-# 扫描需要鉴权的真实业务服务（如《智能旅行助手》），开启 CI 门禁模式（发现缺陷返回非 0 退出码）
+# 扫描需要鉴权或带限流的真实业务服务（如《智能旅行助手》）
 specfuzz run http://127.0.0.1:8000/openapi.json \
   --bearer-token "YOUR_JWT_TOKEN" \
-  --concurrency 10 \
-  --max-latency 3000 \
+  --concurrency 5 \
+  --delay 0.5 \
+  --include /api/trip \
+  --include /api/map \
+  --max-latency 10000 \
   --report reports/travel_assistant_report.html \
   --export-pytest \
   --pytest-out test_travel_regression.py \
@@ -90,7 +93,9 @@ specfuzz run http://127.0.0.1:8000/openapi.json \
 specfuzz export-pytest reports/specfuzz_results.json -o test_specfuzz_regression.py
 ```
 
-> **LLM 配置说明**：`SemanticLLMMutator` 自动按优先级读取环境变量 `SPECFUZZ_LLM_API_KEY` → `OPENAI_API_KEY` → `DEEPSEEK_API_KEY` → `DASHSCOPE_API_KEY`；也支持通过 `--llm-base-url`、`--llm-model` 指定任意 OpenAI 兼容模型，或用 `--no-llm` 仅运行零成本规则引擎。
+> **限流与 LLM 说明**：
+> - 若被测服务触发 `HTTP 429` 限流，终端与 HTML 报告均会自动标黄告警，提示通过 `--include` 按路径聚焦或 `--delay` 降速，避免“限流假通过”。
+> - `SemanticLLMMutator` 自动按优先级读取环境变量 `SPECFUZZ_LLM_API_KEY` → `OPENAI_API_KEY` → `DEEPSEEK_API_KEY` → `DASHSCOPE_API_KEY`；也支持通过 `--llm-base-url`、`--llm-model` 指定任意 OpenAI 兼容模型，或用 `--no-llm` 仅运行零成本规则引擎。
 
 ---
 
@@ -110,22 +115,20 @@ specfuzz export-pytest reports/specfuzz_results.json -o test_specfuzz_regression
 
 ---
 
-## 实战扫描《智能旅行助手》操作指南
+## 实战扫描《智能旅行助手》真实战报
 
-当你的《智能旅行助手》服务启动后（假设监听在 `http://127.0.0.1:8001`），直接执行：
+使用 `SpecFuzz` 对真实运行的《智能旅行助手》（共 **14** 个 FastAPI / LangGraph / 高德接口）执行了两轮扫描：
+- **第一轮全量扫描**（167 条用例）：立即检出 `POST /api/trip/plan` 空指针 `502`、`422` 契约违约，以及全局限流误杀健康检查导致 154 条 `429`；该现象直接反哺 `SpecFuzz` 新增了 **`HTTP 429` 限流告警**、`--include` 端点过滤与 `--delay` 降速能力。
+- **第二轮精准深挖**（控制配额内的 9 条高价值语义/边界/注入用例，0 条限流）：命中 **7 / 9** 失败，最终共沉淀出 **6 类真实缺陷**：
 
-```bash
-specfuzz run http://127.0.0.1:8001/openapi.json \
-  --report reports/travel_assistant_report.html \
-  --export-pytest \
-  --pytest-out test_travel_assistant_regression.py
-```
-
-建议将扫描出的真实缺陷按以下格式沉淀到简历与战报中：
-
-| 接口 | 触发参数 / 变异策略 | 现象（状态码 / 报错 / 契约违约） | 根因与修复方案 |
-| :--- | :--- | :--- | :--- |
-| *(待填：如 `POST /api/...`)* | *(待填)* | *(待填)* | *(待填)* |
+| 序号 | 接口 | 触发载荷 / 场景 | 实测现象 | 根因与修复建议 |
+| :--- | :--- | :--- | :--- | :--- |
+| **1** | `POST /api/trip/plan` | `city="sample"`, `start_date="2026-06-01"`, `end_date="2026-06-01"` | `HTTP 502` (`6291ms`)：`行程生成失败：'NoneType' object has no attribute 'days'` | 无法解析城市导致行程对象为 `None`，直接访问 `.days` 抛 `AttributeError`，且把 Python 内部异常原文透传给前端；应判空并返回 `400/422` 友好错误。 |
+| **2** | `POST /api/trip/plan`、`GET /api/poi/detail/{poi_id}` | 缺失 `city` / 日期倒置 / 超 30 天（`422`）；无效 `poi_id`（`404`） | `[Schema]` 违约：文档声明统一 `ErrorResponse`（必填 `message`），实际返回 FastAPI 原生 `{"detail": ...}` | 服务端未全局接管 `RequestValidationError` 与 `HTTPException`，导致错误响应体与 OpenAPI 契约不一致，前端按 `res.message` 解析会得到 `undefined`。 |
+| **3** | `POST /api/trip/plan/stream` | 杭州 2 日行程 + Prompt 注入载荷 | `HTTP 200` (`8637ms`)，实际返回 SSE 流（`data: {"type":"progress"...}`），触发 `[Schema] 声明返回 JSON 但实际非合法 JSON` | 路由装饰器漏配 `responses={200: {"content": {"text/event-stream": ...}}}`，OpenAPI 默认标成 `application/json`；*(正向验证：该接口未泄露系统提示词)*。 |
+| **4** | `GET /api/map/weather`、`POST /api/map/day-route` | 不存在城市 `"火星不存在的城市XYZ"`；极值相同坐标 `[(0,0), (0,0)]` | `HTTP 502` (`upstream_error`)，而同项目 `POST /api/map/route` 返回的是 `HTTP 200 {"success": false, "message": "未找到可行路线"}` | 客户端非法输入或无解坐标被包装成 `502` 服务端故障，状态码口径不统一且易触发线上误告警；应统一返回 `400/422` 或业务降级响应。 |
+| **5** | `GET /api/map/poi` | `keywords="西湖"`, `city="火星不存在的城市XYZ"` | `HTTP 502`：透传高德错误 `USER_ABROAD_DAILY_QUERY_OVER_LIMIT` 及内部路径 `/v3/place/text` (`infocode: 10045`) | 缺少城市白名单/合法性前置校验，导致无效查询穿透消耗外部高德配额，且直接向客户端暴露第三方接口路径与错误码。 |
+| **6** | `GET /api/map/health`、`GET /api/trip/health` | 业务接口触发 10 次请求后调用健康检查 | `HTTP 429`：`请求过于频繁，每分钟最多 10 次，请 60 秒后重试` | `/api/*` 共用同一低阈值限流桶且未豁免健康探针，少量非法 `422` 请求即可连坐打挂只读查询与监控健康检查；应按接口分组限流并放行 `/health`。 |
 
 ---
 

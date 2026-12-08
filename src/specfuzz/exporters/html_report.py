@@ -38,6 +38,7 @@ def generate_html_report(
     total = len(results)
     failed = sum(1 for r in results if not r.passed)
     passed = total - failed
+    rate_limited = sum(1 for r in results if r.status_code == 429)
     pass_rate = round((passed / total) * 100, 1) if total else 100.0
 
     # 失败用例置顶展示，便于第一时间定位问题
@@ -75,6 +76,7 @@ def generate_html_report(
             "passed": passed,
             "failed": failed,
             "pass_rate": pass_rate,
+            "rate_limited": rate_limited,
         },
         violation_counts=_summarize_violations(results),
         rows=rows,

@@ -47,6 +47,7 @@
       background: #1e293b; border: 1px solid var(--border);
     }
     .pill.danger { border-color: var(--fail); color: #fca5a5; }
+    .pill.warn { border-color: var(--warn); color: #fde68a; }
     .controls { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 16px; }
     button {
       background: var(--card); color: var(--text); border: 1px solid var(--border);
@@ -112,11 +113,14 @@
       </div>
     </section>
 
-    {% if violation_counts %}
+    {% if violation_counts or stats.rate_limited %}
     <section class="breakdown">
       {% for tag, count in violation_counts.items() %}
       <span class="pill danger">{{ tag }}: {{ count }}</span>
       {% endfor %}
+      {% if stats.rate_limited %}
+      <span class="pill warn">Rate Limited (HTTP 429): {{ stats.rate_limited }}</span>
+      {% endif %}
     </section>
     {% endif %}
 

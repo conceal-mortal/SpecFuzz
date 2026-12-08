@@ -30,16 +30,20 @@ class FuzzRunner:
         concurrency: int = 10,
         timeout: float = 10.0,
         max_latency_ms: float = DEFAULT_MAX_LATENCY_MS,
+        delay_seconds: float = 0.0,
         bearer_token: str | None = None,
         default_headers: dict[str, str] | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         if concurrency < 1:
             raise ValueError("concurrency must be >= 1")
+        if delay_seconds < 0:
+            raise ValueError("delay_seconds must be >= 0")
         self.base_url = base_url.rstrip("/")
         self.concurrency = concurrency
         self.timeout = timeout
         self.max_latency_ms = max_latency_ms
+        self.delay_seconds = delay_seconds
         self.bearer_token = bearer_token
         self.default_headers = dict(default_headers or {})
         self.transport = transport
@@ -99,11 +103,16 @@ class FuzzRunner:
         self,
         client: httpx.AsyncClient,
         semaphore: asyncio.Semaphore,
+        pacing_lock: asyncio.Lock | None,
         endpoint: EndpointSpec,
         case: FuzzCase,
     ) -> CaseResult:
         """Execute a single FuzzCase under semaphore concurrency limit."""
         async with semaphore:
+            if pacing_lock is not None and self.delay_seconds > 0:
+                async with pacing_lock:
+                    await asyncio.sleep(self.delay_seconds)
+
             request_kwargs = dict(case.request_kwargs)
             case_headers = request_kwargs.pop("headers", None)
             merged_headers = self._build_headers(
@@ -154,6 +163,7 @@ class FuzzRunner:
 
         # 在事件循环内创建信号量，避免跨事件循环复用报错
         semaphore = asyncio.Semaphore(self.concurrency)
+        pacing_lock = asyncio.Lock() if self.delay_seconds > 0 else None
         client_kwargs: dict[str, Any] = {
             "base_url": self.base_url,
             "timeout": self.timeout,
@@ -169,7 +179,7 @@ class FuzzRunner:
 
         async with httpx.AsyncClient(**client_kwargs) as client:
             tasks = [
-                self._execute_one(client, semaphore, endpoint, case)
+                self._execute_one(client, semaphore, pacing_lock, endpoint, case)
                 for endpoint, case in work_items
             ]
             return list(await asyncio.gather(*tasks))
@@ -197,12 +207,19 @@ def print_results_summary(
     target_console = console or Console()
     failed = [item for item in results if not item.passed]
     passed_count = len(results) - len(failed)
+    rate_limited = sum(1 for item in results if item.status_code == 429)
 
     target_console.print(
         f"\n[bold]SpecFuzz Run Complete[/bold]: "
         f"total={len(results)}, [green]passed={passed_count}[/green], "
         f"[red]failed={len(failed)}[/red]"
     )
+    if rate_limited:
+        target_console.print(
+            f"[yellow]Warning: {rate_limited} requests hit HTTP 429 (rate limited) and may not "
+            f"have reached business logic. Consider lowering --concurrency, adding --delay, "
+            f"or filtering endpoints with --include.[/yellow]"
+        )
 
     if not failed:
         return

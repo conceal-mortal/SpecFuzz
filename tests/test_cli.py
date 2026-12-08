@@ -93,3 +93,41 @@ def test_cli_run_requires_base_url_for_local_file(tmp_path: Path) -> None:
     result = cli_runner.invoke(cli_app, ["run", str(spec_file)])
     assert result.exit_code != 0
     assert "--base-url" in result.output
+
+
+def test_cli_run_strict_mode_exits_nonzero_on_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fast_sleep(_seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr(buggy_travel_app.asyncio, "sleep", fast_sleep)
+    spec_file = tmp_path / "openapi.json"
+    spec_file.write_text(json.dumps(target_app.openapi(), ensure_ascii=False), encoding="utf-8")
+
+    orig_init = FuzzRunner.__init__
+
+    def patched_init(self: FuzzRunner, base_url: str, **kwargs: Any) -> None:
+        kwargs["transport"] = httpx.ASGITransport(app=target_app, raise_app_exceptions=False)
+        orig_init(self, base_url, **kwargs)
+
+    monkeypatch.setattr(FuzzRunner, "__init__", patched_init)
+
+    result = cli_runner.invoke(
+        cli_app,
+        [
+            "run",
+            str(spec_file),
+            "--base-url",
+            "http://testserver",
+            "--no-llm",
+            "--no-ai",
+            "--report",
+            str(tmp_path / "strict.html"),
+            "--save-results",
+            str(tmp_path / "strict.json"),
+            "--strict",
+        ],
+    )
+    assert result.exit_code == 1

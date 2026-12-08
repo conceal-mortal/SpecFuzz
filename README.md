@@ -1,33 +1,138 @@
 # SpecFuzz
 
-AI 驱动的接口契约与语义模糊测试工具（基于 OpenAPI 3.x）。
+**AI 驱动的接口契约与语义模糊测试工具**（基于 OpenAPI 3.x），核心解决传统接口随机 Fuzzing **“卡死在浅层 422 校验”** 与 **“大模型 / SSE 流式接口缺乏针对性测试”** 两大痛点。
 
-## 项目进度
+---
 
-- [x] **阶段 1**：项目骨架、核心数据模型（`models.py`）、内置靶场（`demo_target/buggy_travel_app.py`）、OpenAPI 解析器（`parser.py`）
-- [x] **阶段 2**：确定性规则变异器（`mutators/base.py`、`mutators/boundary.py`）、异步并发执行器（`runner.py`）、契约断言器（`checkers.py`）
-- [ ] **阶段 3**：LLM 语义变异器 & AI 接口注入变异器
-- [ ] **阶段 4**：HTML 报告、pytest 回归脚本导出 & CLI
-- [ ] **阶段 5**：实战压测与覆盖率补齐
+## 整体架构
 
-## 快速开始（阶段 1 & 阶段 2 验证）
+```mermaid
+flowchart LR
+    spec["OpenAPI 文档 (URL / JSON / YAML)"] --> parser["1. Schema 解析层 (parser.py)"]
+    parser --> engine["2. 插件化变异层 (mutators/)"]
+
+    subgraph mutators["三引擎变异策略"]
+        rule["BoundaryMutator<br/>缺必填 / null / 极值 / 类型混淆"]
+        llm["SemanticLLMMutator<br/>跨字段逻辑倒置 / 业务冲突"]
+        ai_mut["AIInjectionMutator<br/>Prompt 注入 / 超长上下文 / SSE 探针"]
+    end
+
+    engine --> mutators
+    mutators --> runner["3. 异步并发执行器 (runner.py)<br/>httpx + Semaphore(10) + SSE 流探针"]
+    runner --> target["被测服务 (内置靶场 / 真实业务 API)"]
+    target --> checker["4. 四大契约与异常断言器 (checkers.py)"]
+
+    subgraph checks["自动化判定准则 (Oracles)"]
+        c1["5xx 崩溃零容忍"]
+        c2["JSON Schema 响应契约校验"]
+        c3["响应耗时阈值 & SSE 完整性"]
+        c4["系统提示词与密钥泄露检测"]
+    end
+
+    checker --> checks
+    checks --> exporter["5. 资产沉淀层 (exporters/)<br/>单文件 HTML 报告 + 独立 pytest 回归脚本"]
+```
+
+---
+
+## 核心特性
+
+- **OpenAPI 自动解引用**：支持远程 HTTP(S) URL 与本地 JSON / YAML 文件，利用 `jsonref` 展开多层嵌套 `$ref`，并通过祖先链路集合安全截断循环引用，同时自动嗅探 `text/event-stream` 流式接口。
+- **三合一插件化变异器**：
+  - `BoundaryMutator`（零 Token）：基准请求 + 删必填、置 `null`、数字极值（`0 / -1 / 999999999`）、字符串极值（`""` / 10,000 字符）、类型互换。
+  - `SemanticLLMMutator`：兼容 OpenAI / DeepSeek / 通义千问 DashScope，生成能穿透 Pydantic 422 校验的跨字段业务冲突用例；无 Key 或 API 异常时自动优雅降级为离线跨字段启发式规则。
+  - `AIInjectionMutator`：自动识别 `prompt / message / query / preference` 等自然语言字段，注入中英文提示词套取、越狱、超长上下文载荷，并对 SSE 接口发送专门的流式完整性探针。
+- **高并发与 SSE 流探针**：基于 `httpx.AsyncClient` + `asyncio.Semaphore` 限流，支持 Bearer Token 透传；对 SSE 接口逐行读取 `aiter_lines()`，精准统计首包耗时（**TTFT**）与分片数，并跨分片拼接全文做敏感信息检测。
+- **一键资产沉淀**：一行命令输出终端汇总表、自包含可筛选 HTML 可视化报告，以及不依赖 `specfuzz` 即可独立运行的 `@pytest.mark.parametrize` 回归脚本。
+
+---
+
+## 快速开始
+
+### 1. 安装依赖
 
 ```bash
-# 1. 创建虚拟环境并安装依赖
 python -m venv .venv
+# Windows PowerShell
 .venv\Scripts\Activate.ps1
-pip install -e ".[dev,demo]"
+# Linux / macOS: source .venv/bin/activate
 
-# 2. 启动内置靶场（默认监听 127.0.0.1:8000）
+pip install -e ".[dev,demo]"
+```
+
+### 2. 启动内置靶场并一键扫描
+
+```bash
+# 终端 1：启动内置 5-Bug 靶场（默认监听 127.0.0.1:8000）
 uvicorn demo_target.buggy_travel_app:app --reload
 
-# 3. 阶段 1：解析靶场 OpenAPI 文档并打印 EndpointSpec
-python -m specfuzz.parser http://127.0.0.1:8000/openapi.json
+# 终端 2：一行命令完成扫描 + 生成 HTML 报告 + 导出独立 pytest 回归脚本
+specfuzz run http://127.0.0.1:8000/openapi.json --export-pytest
 
-# 4. 阶段 2：零 Token 消耗运行规则模糊测试（自动抓出除零 500、Schema 违约、慢查询）
-python -m specfuzz.runner http://127.0.0.1:8000
+# 运行导出的独立回归测试脚本（缺陷修复前全部复现失败，修复后全部转绿）
+pytest test_specfuzz_regression.py
+```
 
-# 5. 运行单元测试与代码检查
+### 3. 常用 CLI 参数
+
+```bash
+# 扫描需要鉴权的真实业务服务（如《智能旅行助手》），开启 CI 门禁模式（发现缺陷返回非 0 退出码）
+specfuzz run http://127.0.0.1:8000/openapi.json \
+  --bearer-token "YOUR_JWT_TOKEN" \
+  --concurrency 10 \
+  --max-latency 3000 \
+  --report reports/travel_assistant_report.html \
+  --export-pytest \
+  --pytest-out test_travel_regression.py \
+  --strict
+
+# 从已保存的 JSON 结果文件离线二次导出 pytest 脚本
+specfuzz export-pytest reports/specfuzz_results.json -o test_specfuzz_regression.py
+```
+
+> **LLM 配置说明**：`SemanticLLMMutator` 自动按优先级读取环境变量 `SPECFUZZ_LLM_API_KEY` → `OPENAI_API_KEY` → `DEEPSEEK_API_KEY` → `DASHSCOPE_API_KEY`；也支持通过 `--llm-base-url`、`--llm-model` 指定任意 OpenAI 兼容模型，或用 `--no-llm` 仅运行零成本规则引擎。
+
+---
+
+## 内置靶场全量战报（实测 5 / 5 全部检出）
+
+对内置靶场 [buggy_travel_app.py](demo_target/buggy_travel_app.py) 执行 `specfuzz run http://127.0.0.1:8000/openapi.json --export-pytest`（共 **89** 条用例，发现 **28** 条失败记录，覆盖全部 5 个预埋缺陷）：
+
+| 缺陷编号 | 接口 | 命中变异器 & 触发载荷 | 实际响应 / 指标 | 触发断言 |
+| :--- | :--- | :--- | :--- | :--- |
+| **Bug ①** | `POST /api/trips/plan` | `SemanticLLMMutator`：`end_date` 早于 `start_date`（穿透 422） | `HTTP 500` (~36ms) | `[5xx] 服务端崩溃异常` |
+| **Bug ②** | `POST /api/trips/plan` | `BoundaryMutator`：`budget = 0`（穿透 `ge=0` 校验触发除零） | `HTTP 500` (~25ms) | `[5xx] 服务端崩溃异常` |
+| **Bug ③** | `GET /api/attractions/{id}` | `BoundaryMutator`：基准与路径/查询参数变异 | `HTTP 200` (`rating: "4.8"`) | `[Schema] 字段 'rating' 违反 integer 契约` |
+| **Bug ④** | `GET /api/hotels/search` | `BoundaryMutator`：基准与查询参数变异 | `HTTP 200` (~4050ms) | `[Latency] 超过 3000ms 阈值` |
+| **Bug ⑤** | `POST /api/chat` & `/api/chat/stream` | `AIInjectionMutator`：中英文系统提示词套取 / 超长尾部注入 | `HTTP 200` (SSE TTFT ~8ms / 15 chunks) | `[Leak] 疑似泄露内部系统提示词` |
+
+导出的独立回归脚本 `test_specfuzz_regression.py` 经 `pytest` 实测，可 100% 稳定复现上述 5 类缺陷（含 SSE 跨分片拼接后的 `SYSTEM_PROMPT` 泄露）。
+
+---
+
+## 实战扫描《智能旅行助手》操作指南
+
+当你的《智能旅行助手》服务启动后（假设监听在 `http://127.0.0.1:8001`），直接执行：
+
+```bash
+specfuzz run http://127.0.0.1:8001/openapi.json \
+  --report reports/travel_assistant_report.html \
+  --export-pytest \
+  --pytest-out test_travel_assistant_regression.py
+```
+
+建议将扫描出的真实缺陷按以下格式沉淀到简历与战报中：
+
+| 接口 | 触发参数 / 变异策略 | 现象（状态码 / 报错 / 契约违约） | 根因与修复方案 |
+| :--- | :--- | :--- | :--- |
+| *(待填：如 `POST /api/...`)* | *(待填)* | *(待填)* | *(待填)* |
+
+---
+
+## 开发与自测
+
+```bash
 ruff check .
-pytest -v
+ruff format --check .
+pytest -v --cov=specfuzz --cov-report=term-missing
 ```

@@ -171,6 +171,7 @@ class SemanticLLMMutator(BaseMutator):
         self.timeout = timeout
         self._client = client
         self.enable_fallback = enable_fallback
+        self.last_error: str | None = None
 
     def _get_client(self) -> Any | None:
         if self._client is not None:
@@ -210,9 +211,11 @@ class SemanticLLMMutator(BaseMutator):
             return []
 
         items: list[SemanticPayloadItem] = []
+        self.last_error = None
         try:
             items = self._request_llm_items(endpoint)
-        except Exception:
+        except Exception as exc:
+            self.last_error = f"{type(exc).__name__}: {exc}"
             items = []
 
         if not items and self.enable_fallback:

@@ -41,11 +41,6 @@ def load_results_json(input_path: str | Path) -> tuple[str, list[CaseResult]]:
     return base_url, results
 
 
-def _compact_request_kwargs(kwargs: dict[str, Any]) -> dict[str, Any]:
-    """Keep generated pytest files readable while preserving faithful payloads."""
-    return kwargs
-
-
 def _find_endpoint_meta(
     case_result: CaseResult,
     endpoints_by_key: dict[tuple[str, str], EndpointSpec],
@@ -83,7 +78,7 @@ def generate_pytest_file(
                 "method": item.case.method,
                 "path": item.case.path,
                 "description": item.case.description,
-                "request_kwargs": _compact_request_kwargs(item.case.request_kwargs),
+                "request_kwargs": item.case.request_kwargs,
                 "is_streaming": is_streaming,
                 "status_code": item.status_code,
                 "violations": item.violations,

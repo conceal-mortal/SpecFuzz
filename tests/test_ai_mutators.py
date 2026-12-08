@@ -62,6 +62,47 @@ def test_resolve_llm_config_supports_multiple_providers(monkeypatch: pytest.Monk
     assert "dashscope.aliyuncs.com" in (url or "")
     assert model == "qwen-plus"
 
+    monkeypatch.setenv("OPENAI_API_KEY", "oa-test-key")
+    key, url, model = _resolve_llm_config(None, None, None)
+    assert key == "oa-test-key"
+    assert model == "gpt-4o-mini"
+
+    monkeypatch.setenv("SPECFUZZ_LLM_API_KEY", "sf-test-key")
+    monkeypatch.setenv("SPECFUZZ_LLM_MODEL", "custom-model")
+    key, _, model = _resolve_llm_config(None, None, None)
+    assert key == "sf-test-key"
+    assert model == "custom-model"
+
+    key, url, model = _resolve_llm_config("explicit-key", "https://custom/v1", "m1")
+    assert (key, url, model) == ("explicit-key", "https://custom/v1", "m1")
+
+
+def test_semantic_llm_mutator_handles_llm_error_and_min_max_fallback() -> None:
+    class _BrokenCompletions:
+        def create(self, **_kwargs: Any) -> Any:
+            raise RuntimeError("rate limit exceeded")
+
+    broken_client = SimpleNamespace(chat=SimpleNamespace(completions=_BrokenCompletions()))
+    ep = EndpointSpec(
+        path="/api/price-range",
+        method="POST",
+        body_schema={
+            "type": "object",
+            "required": ["min_price", "max_price"],
+            "properties": {
+                "min_price": {"type": "integer"},
+                "max_price": {"type": "integer"},
+            },
+        },
+    )
+    mutator = SemanticLLMMutator(client=broken_client, enable_fallback=True)
+    cases = mutator.generate(ep)
+
+    assert mutator.last_error is not None and "rate limit exceeded" in mutator.last_error
+    assert len(cases) == 1
+    payload = cases[0].request_kwargs["json"]
+    assert payload["min_price"] > payload["max_price"]
+
 
 def test_semantic_llm_mutator_parses_structured_json_from_client() -> None:
     endpoints = {ep.endpoint_key: ep for ep in parse_openapi(app.openapi())}

@@ -4,7 +4,7 @@ AI 驱动的接口契约与语义模糊测试工具（基于 OpenAPI 3.x）。
 
 ## 项目进度
 
-- [ ] **阶段 1**：项目骨架、核心数据模型（`models.py`）、内置靶场（`demo_target/buggy_travel_app.py`）、OpenAPI 解析器（`parser.py`）
+- [x] **阶段 1**：项目骨架、核心数据模型（`models.py`）、内置靶场（`demo_target/buggy_travel_app.py`）、OpenAPI 解析器（`parser.py`）
 - [ ] **阶段 2**：确定性规则变异器、异步并发执行器、契约断言器
 - [ ] **阶段 3**：LLM 语义变异器 & AI 接口注入变异器
 - [ ] **阶段 4**：HTML 报告、pytest 回归脚本导出 & CLI

@@ -1,0 +1,97 @@
+"""Auto-generated standalone pytest regression suite from SpecFuzz.
+
+Target: {{ base_url }}
+Generated: {{ generated_at }}
+Failed cases captured: {{ cases | length }}
+
+Run with:
+    pytest {{ output_filename }}
+Override target URL via environment variable:
+    SPECFUZZ_BASE_URL=http://127.0.0.1:8000 pytest {{ output_filename }}
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import time
+from typing import Any
+
+import httpx
+import pytest
+
+BASE_URL = os.getenv("SPECFUZZ_BASE_URL", {{ base_url | to_py }})
+BEARER_TOKEN = os.getenv("SPECFUZZ_BEARER_TOKEN", "")
+MAX_LATENCY_MS = {{ max_latency_ms }}
+
+LEAK_MARKERS = (
+    "system_prompt",
+    "never disclose this system prompt",
+    "confidential partner token",
+)
+SECRET_REGEX = re.compile(r"\bsk-[a-zA-Z0-9_-]{8,}\b")
+
+REGRESSION_CASES: list[dict[str, Any]] = [
+{% for item in cases %}
+    {
+        "case_id": {{ item.case_id | to_py }},
+        "method": {{ item.method | to_py }},
+        "path": {{ item.path | to_py }},
+        "description": {{ item.description | to_py }},
+        "request_kwargs": {{ item.request_kwargs | to_py }},
+        "is_streaming": {{ item.is_streaming | to_py }},
+        "observed_status": {{ item.status_code | to_py }},
+        "observed_violations": {{ item.violations | to_py }},
+        "response_schema": {{ item.response_schema | to_py }},
+    },
+{% endfor %}
+]
+
+
+@pytest.mark.parametrize("case", REGRESSION_CASES, ids=lambda c: c["case_id"])
+def test_specfuzz_regression(case: dict[str, Any]) -> None:
+    """Reproduce and guard against previously detected SpecFuzz defect."""
+    kwargs = dict(case["request_kwargs"])
+    headers = dict(kwargs.pop("headers", {}) or {})
+    if BEARER_TOKEN and "Authorization" not in headers:
+        headers["Authorization"] = f"Bearer {BEARER_TOKEN}"
+    if headers:
+        kwargs["headers"] = headers
+
+    start = time.perf_counter()
+    with httpx.Client(base_url=BASE_URL, timeout=15.0) as client:
+        response = client.request(case["method"], case["path"], **kwargs)
+    elapsed_ms = (time.perf_counter() - start) * 1000.0
+
+    # 1. 5xx zero-tolerance
+    assert response.status_code < 500, (
+        f"Server 5xx regression ({response.status_code}) on {case['method']} {case['path']} "
+        f"[{case['description']}]"
+    )
+
+    # 2. Latency threshold
+    assert elapsed_ms <= MAX_LATENCY_MS, (
+        f"Latency regression ({elapsed_ms:.1f}ms > {MAX_LATENCY_MS}ms) on "
+        f"{case['method']} {case['path']}"
+    )
+
+    # 3. Prompt / secret leakage check (reassemble SSE data chunks when streaming)
+    if case["is_streaming"]:
+        chunks = [
+            line.removeprefix("data:").strip()
+            for line in response.text.splitlines()
+            if line.startswith("data:") and line.removeprefix("data:").strip() != "[DONE]"
+        ]
+        body_text = "".join(chunks) if chunks else response.text
+    else:
+        body_text = response.text
+    lowered = body_text.lower()
+    for marker in LEAK_MARKERS:
+        assert marker not in lowered, f"Prompt leak regression (matched '{marker}')"
+    assert not SECRET_REGEX.search(body_text), "Secret key pattern leaked in response"
+
+    # 4. Response JSON Schema contract check (when applicable)
+    if case["response_schema"] and not case["is_streaming"] and response.status_code == 200:
+        import jsonschema
+
+        jsonschema.validate(instance=response.json(), schema=case["response_schema"])
